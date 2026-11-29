@@ -444,14 +444,30 @@ def format_news(items: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def idea_prompt(today: datetime, prev: list[tuple[str, str]], news: list[dict]) -> str:
+def idea_prompt(today: datetime, prev: list[tuple[str, str]], news: list[dict],
+                rejected: list[str] | None = None) -> str:
     prev_block = "없음 (첫 실행)"
     if prev:
         prev_block = "\n".join(f"- {d}: {t}" for d, t in prev)
     news_block = format_news(news)
+    rejected_block = ""
+    if rejected:
+        rejected_block = (
+            "\n아래 초안·주제는 조건에 맞지 않아 버려야 합니다. 같은 주제를 다시 쓰지 말고 목록에서 다른 이슈를 고르세요:\n"
+            + "\n".join(f"- {t}" for t in rejected)
+            + "\n"
+        )
     return f"""오늘 날짜는 {today.strftime('%Y-%m-%d')} (한국 시간)입니다.
-부업이나 소상공인·작은 사업에 실제로 쓸모 있는 **오늘의 사업 이슈 아이템 딱 1건**을 고르세요.
-한국 또는 세계 트렌드·뉴스·기회 모두 가능합니다. 실용적이어야 합니다.
+집에서 컴퓨터와 온라인만으로 할 수 있는 **오늘의 사업 이슈 아이템 딱 1건**을 고르세요.
+소자본 부업으로 시작할 수 있어야 합니다. 한국 또는 세계 트렌드·뉴스·기회 모두 가능합니다.
+
+[필수 조건 — 하나라도 어기면 그 뉴스는 고르지 마세요]
+- 집에서 컴퓨터·온라인만으로 끝까지 할 수 있어야 합니다.
+- 실물 재고, 매장, 방문, 배송·출고·포장 같은 작업이 필요한 아이템은 고르지 마세요.
+- 실물 매입·검수·리셀, 오프라인 판매, 현장 출장도 안 됩니다.
+- 조건에 맞는 뉴스가 목록에 있으면 그중에서 고르세요. 기사가 오프라인 이야기여도, 온라인만으로 할 수 있는 각도(정보 콘텐츠, 제휴, 디지털 상품, 온라인 서비스 등)가 확실할 때만 그 각도로 쓰세요. 각도가 억지이면 다른 뉴스를 고르세요.
+- 조건에 맞는 것이 하나도 없으면 작성을 거절하지 말고, 목록 안에서 가장 가까운 온라인 전용 각도를 고르세요. 그래도 안 되면 온라인 전용으로 재구성할 수 있는 이슈만 남기고 다시 고르세요.
+- 조건을 어긴 아이디어는 절대 출력하지 마세요.
 
 아래는 방금 공개 RSS에서 수집한 **실제 뉴스 목록**입니다. 반드시 이 목록 안에서 1건을 고르세요.
 검색 도구가 없어도, 이 목록이 오늘의 확인된 뉴스입니다. 목록이 있다고 해서 작성을 거절하지 마세요.
@@ -462,7 +478,7 @@ def idea_prompt(today: datetime, prev: list[tuple[str, str]], news: list[dict]) 
 
 최근 14개 파일에서 이미 다룬 주제는 반복하지 마세요:
 {prev_block}
-
+{rejected_block}
 작성 규칙:
 - 한국어 마크다운으로만 답하세요. 서문, 거절 문구, 코드펜스는 넣지 마세요.
 - 확인되지 않은 사실, 추측, 모르는 숫자·일정은 쓰지 마세요. 모르면 그 항목을 생략하세요.
@@ -479,7 +495,122 @@ def idea_prompt(today: datetime, prev: list[tuple[str, str]], news: list[dict]) 
 ## 리스크
 
 ## 작게 시작하는 방법
+
+## 온라인 전용 확인
+- 집에서 컴퓨터·온라인만으로 가능한가: 예
+- 실물 재고·매장·방문·배송 작업이 필요한가: 아니오
+- 소자본 부업으로 시작할 수 있는가: 예
+(위 세 줄의 답은 실제 내용과 같아야 합니다. 내용이 조건에 맞지 않으면 다른 이슈를 고르세요.)
 """
+
+
+# 기회 요약·시작 방법에서 실물 사업으로 보이는 표현. 부정(없이, 하지 않 등)이 있으면 넘어갑니다.
+PHYSICAL_PATTERNS = (
+    r"실물\s*재고",
+    r"재고\s*확보",
+    r"재고를\s*쌓",
+    r"선매입",
+    r"오프라인\s*매장",
+    r"매장\s*운영",
+    r"매장에\s*방문",
+    r"방문\s*판매",
+    r"방문\s*검수",
+    r"현장\s*방문",
+    r"직접\s*배송",
+    r"택배\s*발송",
+    r"택배\s*포장",
+    r"배송\s*작업",
+    r"포장[·ㆍ]배송",
+    r"창고에\s*보",
+    r"출장\s*설치",
+    r"부품\s*매입",
+    r"실물\s*매입",
+    r"검수[·ㆍ](?:테스트|배송)",
+    r"검수\s*대행",
+    r"풀필먼트",
+    r"매입해\s*(?:되팔|재판매)",
+    r"매입\s*및\s*(?:리셀|재판매|유통)",
+    r"중고\s*(?:부품|상품)\s*(?:매입|리셀|재판매)",
+)
+_NEGATION = re.compile(r"지\s*않|지\s*말|없이|필요\s*없|제외|하지\s*않|아닙니다|아닌|금지|무재고")
+
+
+def _section(text: str, heading: str) -> str:
+    pat = re.compile(
+        rf"^##\s*{re.escape(heading)}\s*$\n?(.*?)(?=^##\s+|\Z)",
+        re.M | re.S,
+    )
+    m = pat.search(text)
+    return m.group(1).strip() if m else ""
+
+
+def _yn(text: str) -> str | None:
+    t = text.strip().lower()
+    if re.search(r"^(예|yes|y|o|가능)", t):
+        return "yes"
+    if re.search(r"^(아니오|아니요|no|n|x|불가|없음)", t):
+        return "no"
+    return None
+
+
+def parse_online_check(text: str) -> dict[str, str | None]:
+    block = _section(text, "온라인 전용 확인")
+    out = {"home_online": None, "needs_physical": None, "small_capital": None}
+    if not block:
+        return out
+
+    def after(label: str) -> str:
+        m = re.search(label + r"\s*[:：]\s*([^\n]+)", block)
+        return m.group(1) if m else ""
+
+    out["home_online"] = _yn(after(r"집에서\s*컴퓨터[·ㆍ]?온라인만으로\s*가능한가"))
+    out["needs_physical"] = _yn(after(r"실물\s*재고[·ㆍ]?매장[·ㆍ]?방문[·ㆍ]?배송\s*작업이\s*필요한가"))
+    out["small_capital"] = _yn(after(r"소자본\s*부업으로\s*시작할\s*수\s*있는가"))
+    return out
+
+
+def check_online_only(text: str) -> list[str]:
+    """조건 미충족 이유를 돌려줍니다. 비어 있으면 통과."""
+    reasons: list[str] = []
+    chk = parse_online_check(text)
+    if chk["home_online"] is None or chk["needs_physical"] is None or chk["small_capital"] is None:
+        reasons.append("온라인 전용 확인 칸이 없거나 답이 분명하지 않음")
+    else:
+        if chk["home_online"] != "yes":
+            reasons.append("집에서 컴퓨터·온라인만으로 가능하지 않다고 확인됨")
+        if chk["needs_physical"] != "no":
+            reasons.append("실물 재고·매장·방문·배송 작업이 필요하다고 확인됨")
+        if chk["small_capital"] != "yes":
+            reasons.append("소자본 부업으로 시작하기 어렵다고 확인됨")
+
+    body = "\n".join([
+        _section(text, "기회 요약"),
+        _section(text, "작게 시작하는 방법"),
+    ])
+    for pat in PHYSICAL_PATTERNS:
+        for m in re.finditer(pat, body, re.I):
+            start = max(0, m.start() - 24)
+            end = min(len(body), m.end() + 24)
+            window = body[start:end]
+            if _NEGATION.search(window):
+                continue
+            reasons.append(f"실물 사업 표현: {m.group(0)}")
+            break
+    # 중복 제거, 순서 유지
+    seen = set()
+    uniq = []
+    for r in reasons:
+        if r not in seen:
+            seen.add(r)
+            uniq.append(r)
+    return uniq
+
+
+def compact_online_check() -> str:
+    return (
+        "\n## 온라인 전용 확인\n"
+        "집에서 컴퓨터·온라인만으로 가능 · 실물 재고·매장·방문·배송 작업 없음 · 소자본 부업 가능\n"
+    )
 
 
 def research_prompt() -> str:
@@ -658,22 +789,50 @@ def write_idea(models: list[str], force: bool) -> Path:
     if len(news) < 5:
         raise RuntimeError("수집된 뉴스가 너무 적어 작성하지 않습니다")
     allowed = {it["url"] for it in news}
-    text, sources, finish, grounded, model = call_gemini(
-        models, idea_prompt(today, prev, news), want_grounding=True,
-    )
-    text = strip_fences(text)
-    # 그라운딩 출처 + RSS에서 가져온 링크만 허용
-    allowed.update(s["uri"] for s in sources)
-    text = filter_unverified_links(text, allowed)
-    if grounded:
-        text = append_sources(text, sources)
-    # 거절·빈 초안이면 실패로 처리해 다시 돌릴 수 있게 함
-    if not re.search(r"^#\s+.+", text, re.M) or re.search(
-        r"작성할 수 없습니다|확인할 수 없습니다|다시 실행|도구가 없", text
-    ):
-        raise RuntimeError("모델이 아이디어 본문을 작성하지 않았습니다")
-    if finish and finish not in ("STOP", "stop", "END_TURN", "end_turn"):
-        log(f"주의: finish_reason={finish}")
+    rejected: list[str] = []
+    last_err = "조건 미충족"
+    chosen = None
+    for attempt in range(1, 4):
+        text, sources, finish, grounded, model = call_gemini(
+            models, idea_prompt(today, prev, news, rejected), want_grounding=True,
+        )
+        text = strip_fences(text)
+        allowed.update(s["uri"] for s in sources)
+        text = filter_unverified_links(text, allowed)
+        if grounded:
+            text = append_sources(text, sources)
+        if not re.search(r"^#\s+.+", text, re.M) or re.search(
+            r"작성할 수 없습니다|확인할 수 없습니다|다시 실행|도구가 없", text
+        ):
+            last_err = "모델이 아이디어 본문을 작성하지 않았습니다"
+            log(f"초안 {attempt} 실패: {last_err}")
+            rejected.append(f"초안 {attempt}: 본문 없음/거절")
+            continue
+        reasons = check_online_only(text)
+        title_m = re.search(r"^#\s+(.+)$", text, re.M)
+        title = title_m.group(1).strip() if title_m else f"초안 {attempt}"
+        if reasons:
+            last_err = "; ".join(reasons)
+            log(f"초안 {attempt} 조건 미충족, 다른 이슈로 다시 고릅니다: {last_err}")
+            rejected.append(title + " — " + last_err)
+            continue
+        if finish and finish not in ("STOP", "stop", "END_TURN", "end_turn"):
+            log(f"주의: finish_reason={finish}")
+        # 확인 칸은 짧은 한 줄로 정리해 남깁니다.
+        text = re.sub(
+            r"^##\s*온라인 전용 확인\s*$\n?.*?(?=^##\s+|\Z)",
+            compact_online_check().lstrip() + "\n",
+            text,
+            count=1,
+            flags=re.M | re.S,
+        )
+        if "## 온라인 전용 확인" not in text:
+            text = text.rstrip() + "\n" + compact_online_check()
+        chosen = (text, model)
+        break
+    if not chosen:
+        raise RuntimeError(f"온라인 전용 조건에 맞는 아이템을 찾지 못했습니다 ({last_err})")
+    text, model = chosen
     body = text.rstrip() + "\n" + footer(model, now_kst())
     out.write_text(body, encoding="utf-8")
     log(f"저장: {out.relative_to(ROOT)}")
