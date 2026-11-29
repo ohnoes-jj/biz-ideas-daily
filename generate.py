@@ -566,6 +566,13 @@ def parse_online_check(text: str) -> dict[str, str | None]:
     out["home_online"] = _yn(after(r"집에서\s*컴퓨터[·ㆍ]?온라인만으로\s*가능한가"))
     out["needs_physical"] = _yn(after(r"실물\s*재고[·ㆍ]?매장[·ㆍ]?방문[·ㆍ]?배송\s*작업이\s*필요한가"))
     out["small_capital"] = _yn(after(r"소자본\s*부업으로\s*시작할\s*수\s*있는가"))
+    # 파일에 남기는 짧은 확인 한 줄도 통과시킵니다.
+    if None in out.values() and (
+        "집에서 컴퓨터·온라인만으로 가능" in block
+        and "실물 재고·매장·방문·배송 작업 없음" in block
+        and "소자본 부업 가능" in block
+    ):
+        out = {"home_online": "yes", "needs_physical": "no", "small_capital": "yes"}
     return out
 
 
