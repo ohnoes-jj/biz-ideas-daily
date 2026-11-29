@@ -1,0 +1,76 @@
+name: daily-idea
+
+on:
+  schedule:
+    # 매일 07:00 KST = 22:00 UTC (전날)
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "idea(매일 사업 이슈 1건) 또는 research(오픈소스 조사, 필요할 때만)"
+        type: choice
+        options:
+          - idea
+          - research
+        default: idea
+      force:
+        description: "오늘 아이디어 파일이 있어도 다시 쓰기"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-idea
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+
+      - name: Gemini로 파일 생성
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "GEMINI_API_KEY 시크릿이 없습니다. 저장소 Settings → Secrets에만 넣으세요."
+            exit 1
+          fi
+          MODE="${{ inputs.mode }}"
+          if [ -z "$MODE" ] || [ "$MODE" = "null" ]; then
+            MODE=idea
+          fi
+          FORCE_FLAG=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          # 키는 환경 변수로만 전달. echo, set -x, URL 쿼리로 출력하지 않음.
+          python generate.py --mode "$MODE" $FORCE_FLAG
+
+      - name: 결과 커밋
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ideas research
+          if git diff --cached --quiet; then
+            echo "커밋할 변경이 없습니다."
+            exit 0
+          fi
+          FILES=$(git diff --cached --name-only | tr '\n' ' ')
+          git commit -m "chore: update ${FILES}"
+          git pull --rebase --autostash origin main
+          git push
