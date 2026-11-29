@@ -18,6 +18,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 
 import requests
 
@@ -357,21 +359,113 @@ def footer(model: str, when: datetime) -> str:
     return f"\n---\n생성: {model} · {when.strftime('%Y-%m-%d %H:%M')} KST\n"
 
 
-def idea_prompt(today: datetime, prev: list[tuple[str, str]]) -> str:
+
+NEWS_FEEDS = (
+    ("구글뉴스 한국", "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko"),
+    ("구글뉴스 한국 비즈니스", "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=ko&gl=KR&ceid=KR:ko"),
+    ("구글뉴스 한국 기술", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko"),
+    ("구글뉴스 세계 비즈니스", "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en"),
+)
+
+
+def _rss_text(el, *names) -> str:
+    if el is None:
+        return ""
+    for n in names:
+        c = el.find(n)
+        if c is not None and (c.text or "").strip():
+            return c.text.strip()
+        # namespaced
+        for child in list(el):
+            if child.tag.endswith(n) and (child.text or "").strip():
+                return child.text.strip()
+    return ""
+
+
+def fetch_news_briefs(limit: int = 28, per_feed: int = 8) -> list[dict]:
+    """공개 RSS에서 실제 기사 제목·링크를 모읍니다. 회원가입·키 없음."""
+    headers = {"User-Agent": "biz-ideas-daily/1.0 (RSS reader)"}
+    items: list[dict] = []
+    seen = set()
+    for source, url in NEWS_FEEDS:
+        try:
+            r = requests.get(url, headers=headers, timeout=20)
+        except requests.RequestException as e:
+            log(f"RSS 실패: {source} {type(e).__name__}")
+            continue
+        if r.status_code != 200:
+            log(f"RSS 실패: {source} HTTP {r.status_code}")
+            continue
+        try:
+            root = ET.fromstring(r.content)
+        except ET.ParseError:
+            log(f"RSS 파싱 실패: {source}")
+            continue
+        entries = root.findall(".//item") + root.findall(".//{http://www.w3.org/2005/Atom}entry")
+        for el in entries:
+            title = _rss_text(el, "title")
+            link = _rss_text(el, "link")
+            if not link:
+                # atom href
+                link_el = el.find("link")
+                if link_el is None:
+                    for child in list(el):
+                        if child.tag.endswith("link"):
+                            link_el = child
+                            break
+                if link_el is not None:
+                    link = (link_el.get("href") or link_el.text or "").strip()
+            pub = _rss_text(el, "pubDate", "published", "updated", "date")
+            if not title or not link or not link.startswith("http"):
+                continue
+            key = title.strip()
+            if key in seen:
+                continue
+            seen.add(key)
+            pub_s = ""
+            if pub:
+                try:
+                    pub_s = parsedate_to_datetime(pub).astimezone(KST).strftime("%Y-%m-%d %H:%M")
+                except (TypeError, ValueError, OSError):
+                    pub_s = pub[:16]
+            items.append({"title": title.strip(), "url": link, "published": pub_s, "feed": source})
+            if sum(1 for it in items if it["feed"] == source) >= per_feed:
+                break
+    items = items[:limit]
+    log(f"수집한 뉴스: {len(items)}건")
+    return items
+
+
+def format_news(items: list[dict]) -> str:
+    lines = []
+    for i, it in enumerate(items, 1):
+        when = f" ({it['published']} KST)" if it["published"] else ""
+        lines.append(f"{i}. [{it['feed']}] {it['title']}{when}\n   {it['url']}")
+    return "\n".join(lines)
+
+
+def idea_prompt(today: datetime, prev: list[tuple[str, str]], news: list[dict]) -> str:
     prev_block = "없음 (첫 실행)"
     if prev:
         prev_block = "\n".join(f"- {d}: {t}" for d, t in prev)
+    news_block = format_news(news)
     return f"""오늘 날짜는 {today.strftime('%Y-%m-%d')} (한국 시간)입니다.
 부업이나 소상공인·작은 사업에 실제로 쓸모 있는 **오늘의 사업 이슈 아이템 딱 1건**을 고르세요.
 한국 또는 세계 트렌드·뉴스·기회 모두 가능합니다. 실용적이어야 합니다.
+
+아래는 방금 공개 RSS에서 수집한 **실제 뉴스 목록**입니다. 반드시 이 목록 안에서 1건을 고르세요.
+검색 도구가 없어도, 이 목록이 오늘의 확인된 뉴스입니다. 목록이 있다고 해서 작성을 거절하지 마세요.
+목록에 없는 사건·숫자·링크를 보태지 마세요. 출처 URL은 목록에 있는 주소만 쓰세요.
+
+수집된 뉴스:
+{news_block}
 
 최근 14개 파일에서 이미 다룬 주제는 반복하지 마세요:
 {prev_block}
 
 작성 규칙:
-- 한국어 마크다운으로만 답하세요. 서문이나 코드펜스는 넣지 마세요.
+- 한국어 마크다운으로만 답하세요. 서문, 거절 문구, 코드펜스는 넣지 마세요.
 - 확인되지 않은 사실, 추측, 모르는 숫자·일정은 쓰지 마세요. 모르면 그 항목을 생략하세요.
-- 출처 링크는 당신이 검색으로 확인한 실제 뉴스·데이터만 넣으세요. 없는 링크를 만들지 마세요.
 - 아래 소제목을 이 순서와 이름으로 쓰세요.
 
 # (한 줄 제목, 주제 핵심)
@@ -560,18 +654,24 @@ def write_idea(models: list[str], force: bool) -> Path:
         return out
     IDEAS_DIR.mkdir(parents=True, exist_ok=True)
     prev = recent_titles(14)
+    news = fetch_news_briefs()
+    if len(news) < 5:
+        raise RuntimeError("수집된 뉴스가 너무 적어 작성하지 않습니다")
+    allowed = {it["url"] for it in news}
     text, sources, finish, grounded, model = call_gemini(
-        models, idea_prompt(today, prev), want_grounding=True,
+        models, idea_prompt(today, prev, news), want_grounding=True,
     )
     text = strip_fences(text)
-    allowed = {s["uri"] for s in sources}
+    # 그라운딩 출처 + RSS에서 가져온 링크만 허용
+    allowed.update(s["uri"] for s in sources)
+    text = filter_unverified_links(text, allowed)
     if grounded:
-        # 그라운딩에 없는 링크는 존재 확인할 때만 유지
-        text = filter_unverified_links(text, allowed)
         text = append_sources(text, sources)
-    else:
-        text = filter_unverified_links(text, set())
-        log("그라운딩 없이 생성했습니다. 확인되지 않은 링크는 제거했습니다.")
+    # 거절·빈 초안이면 실패로 처리해 다시 돌릴 수 있게 함
+    if not re.search(r"^#\s+.+", text, re.M) or re.search(
+        r"작성할 수 없습니다|확인할 수 없습니다|다시 실행|도구가 없", text
+    ):
+        raise RuntimeError("모델이 아이디어 본문을 작성하지 않았습니다")
     if finish and finish not in ("STOP", "stop", "END_TURN", "end_turn"):
         log(f"주의: finish_reason={finish}")
     body = text.rstrip() + "\n" + footer(model, now_kst())
